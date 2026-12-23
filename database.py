@@ -8,6 +8,9 @@ import psycopg
 from psycopg.rows import dict_row
 
 
+POSTGRES_SCHEMA_LOCK_KEY = 1380270930
+
+
 class DuplicateResponseError(ValueError):
     pass
 
@@ -164,6 +167,10 @@ def init_db():
                 ON users (LOWER(email));
             """
         if uses_postgresql():
+            connection.execute(
+                "SELECT pg_advisory_xact_lock(?)",
+                (POSTGRES_SCHEMA_LOCK_KEY,),
+            )
             for statement in schema.split(";"):
                 if statement.strip():
                     connection.execute(statement)

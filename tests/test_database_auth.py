@@ -144,6 +144,14 @@ class DatabaseAuthTests(unittest.TestCase):
             database.init_db()
 
         schema = "\n".join(connection.statements)
+        self.assertEqual(
+            connection.statements[0],
+            "SELECT pg_advisory_xact_lock(%s)",
+        )
+        self.assertEqual(
+            connection.parameters[0],
+            (database.POSTGRES_SCHEMA_LOCK_KEY,),
+        )
         self.assertIn("email TEXT NOT NULL", schema)
         self.assertIn("ON users (LOWER(email))", schema)
         self.assertIn("ADD COLUMN IF NOT EXISTS provider_agent_id", schema)
