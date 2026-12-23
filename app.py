@@ -80,6 +80,13 @@ def load_configuration():
             os.environ[key] = str(secrets[key])
 
 
+@st.cache_resource
+def initialize_database(database_url):
+    database.validate_configuration()
+    resume_storage.validate_configuration()
+    database.init_db()
+
+
 def show_authentication():
     render_landing_page()
     show_live_demo()
@@ -700,9 +707,7 @@ def main():
     st.set_page_config(page_title="AI Interviewer", page_icon="🎙️", layout="wide")
     load_configuration()
     try:
-        database.validate_configuration()
-        resume_storage.validate_configuration()
-        database.init_db()
+        initialize_database(os.getenv("DATABASE_URL", "").strip())
     except RuntimeError as error:
         st.error(str(error))
         st.stop()
