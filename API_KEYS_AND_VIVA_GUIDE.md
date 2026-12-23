@@ -14,8 +14,8 @@ Think of the app as a person using two different online services:
 - An **API key** is like a private access card. The app presents it to the
   matching service to prove it is allowed to make a request.
 - A **model name** tells Groq which AI model to use. It is not a secret key.
-- The database is the app's local filing cabinet for accounts, resumes,
-  interviews, answers, and reports.
+- The database stores accounts, resumes, interviews, answers, and reports.
+  Local development uses SQLite; production can use Supabase PostgreSQL.
 
 The Python app reads private settings on the computer/server. The keys should
 not be shown in the page or sent to the browser.
@@ -30,16 +30,20 @@ with blank placeholders; it does not contain your personal API keys.
 | `GROQ_API_KEY` | Private credential that lets the app call Groq. | [`services/llm_service.py`](./services/llm_service.py) |
 | `GROQ_MODEL` | The Groq model name. If blank, the app defaults to `openai/gpt-oss-120b`. This is not a secret. | [`services/llm_service.py`](./services/llm_service.py) |
 | `BEYOND_PRESENCE_API_KEY` | Private credential for Beyond Presence video-interview API requests. | [`services/video_service.py`](./services/video_service.py) |
-| `DATABASE_URL` | Selects the SQLite database file. The example points to `data/ai_interviewer.db`. This is not an AI API key. | [`database.py`](./database.py) |
+| `DATABASE_URL` | Selects the local SQLite file or hosted PostgreSQL database. Production requires PostgreSQL. | [`database.py`](./database.py) |
+| `SUPABASE_URL` | URL of the Supabase project that stores uploaded resumes. | [`services/resume_storage.py`](./services/resume_storage.py) |
+| `SUPABASE_SERVICE_ROLE_KEY` | Private server-side key used to write to the private resume bucket. Never expose it in the browser or commit it. | [`services/resume_storage.py`](./services/resume_storage.py) |
+| `SUPABASE_STORAGE_BUCKET` | Private Supabase Storage bucket name. Defaults to `resumes`. | [`services/resume_storage.py`](./services/resume_storage.py) |
 | `SECRET_KEY` | Loaded from settings, but currently not used by the app's code. Do not rely on it for login or password protection in this version. | [`app.py`](./app.py), [`services/auth_service.py`](./services/auth_service.py) |
-| `APP_ENV` | Present in the example, but the app currently does not use it to switch behavior. | No current consumer |
+| `APP_ENV` | Set to `production` on Streamlit Cloud to require persistent PostgreSQL instead of falling back to temporary local SQLite. | [`database.py`](./database.py) |
 
 At startup, [`app.py`](./app.py) calls `load_dotenv()` to load settings from
 `.env`. It can also read supported values from Streamlit secrets when they are
 not already set in the environment.
 
-The project currently supports SQLite paths for `DATABASE_URL`; it does not
-connect to a remote database in this implementation.
+For local development, `DATABASE_URL` can point to SQLite. For deployment,
+configure a Supabase PostgreSQL connection string and the Supabase Storage
+settings in Streamlit Secrets.
 
 ## 3. What happens in the app, step by step
 
@@ -47,8 +51,8 @@ connect to a remote database in this implementation.
 
 1. Run `python -m streamlit run app.py`.
 2. [`app.py`](./app.py) loads configuration.
-3. [`database.py`](./database.py) creates or opens the SQLite database and
-   prepares its tables.
+3. [`database.py`](./database.py) creates or opens the configured SQLite or
+   PostgreSQL database and prepares its tables.
 4. The app displays the landing page or the signed-in user's workspace.
 
 ### B. Registering and logging in
@@ -70,8 +74,10 @@ connect to a remote database in this implementation.
    [`services/llm_service.py`](./services/llm_service.py).
 4. The Groq service receives the extracted resume text and returns structured
    information such as skills, projects, experience, and education.
-5. The app saves the PDF and extracted/parsed resume information in its local
-   data folder and SQLite database.
+5. In local development, the app saves the PDF and extracted/parsed resume
+   information under `data/` and in SQLite. In production, the PDF is saved to
+   a private Supabase Storage bucket and its extracted/parsed information is
+   saved in PostgreSQL.
 
 **Privacy:** the extracted resume text is sent to Groq for analysis. Do not use
 confidential information unless you are comfortable sending it to that service.
@@ -230,8 +236,9 @@ retrieves its transcript afterwards.
 
 ### 10. What does `DATABASE_URL` do?
 
-It tells the app which SQLite file to use to save accounts and interview data.
-It is not an API key.
+It tells the app which SQLite file or PostgreSQL database to use for account
+and interview data. It is not an API key. Production requires PostgreSQL so
+records are not lost when the hosted app restarts.
 
 ### 11. How are user passwords stored?
 
@@ -277,5 +284,6 @@ limit Groq usage.
 - Do not share the actual contents of `.env`.
 - `SECRET_KEY` is currently unused; do not assume it is securing sessions or
   passwords in this version.
-- The current database configuration is for local SQLite use. Back up the
-  database and uploaded files if you need to keep them.
+- Streamlit Cloud production mode uses PostgreSQL and a private Supabase
+  Storage bucket. Keep the Supabase connection string and service-role key in
+  Streamlit Secrets only.

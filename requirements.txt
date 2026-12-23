@@ -2,3 +2,4 @@ streamlit>=1.38,<2
 groq>=0.11,<1
 pypdf>=5,<7
 python-dotenv>=1,<2
+psycopg[binary]>=3.2,<4

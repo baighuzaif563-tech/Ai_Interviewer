@@ -23,7 +23,7 @@ Wait until it finishes before continuing.
 Run:
 
 ```powershell
-python -m streamlit run app.pypython -m streamlit run app.py
+python -m streamlit run app.py
 ```
 
 The app should open in your browser. If it does not, copy the local address shown in the terminal (usually `http://localhost:8501`) into your browser.

@@ -38,10 +38,8 @@ def register_user(name, email, password):
         raise ValueError("An account with this email already exists.")
     try:
         return database.create_user(name, email, hash_password(password))
-    except Exception as error:
-        if "UNIQUE constraint failed" in str(error):
-            raise ValueError("An account with this email already exists.") from error
-        raise
+    except database.DuplicateUserEmailError as error:
+        raise ValueError("An account with this email already exists.") from error
 
 
 def login_user(email, password):

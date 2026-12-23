@@ -4,9 +4,35 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
+import psycopg
+from psycopg.rows import dict_row
+
 
 class DuplicateResponseError(ValueError):
     pass
+
+
+class DuplicateUserEmailError(ValueError):
+    pass
+
+
+class _ConnectionAdapter:
+    def __init__(self, connection, postgres):
+        self._connection = connection
+        self._postgres = postgres
+
+    def execute(self, query, parameters=()):
+        if self._postgres:
+            query = query.replace("?", "%s")
+        return self._connection.execute(query, parameters)
+
+    def __getattr__(self, name):
+        return getattr(self._connection, name)
+
+
+def uses_postgresql():
+    database_url = os.getenv("DATABASE_URL", "").strip()
+    return database_url.startswith(("postgresql://", "postgres://"))
 
 
 def _database_path():
@@ -14,17 +40,45 @@ def _database_path():
     if not database_url:
         return Path("data") / "ai_interviewer.db"
     if not database_url.startswith("sqlite:///"):
-        raise RuntimeError("This MVP supports SQLite DATABASE_URL values only.")
+        raise RuntimeError(
+            "DATABASE_URL must be a SQLite URL or a PostgreSQL connection URL."
+        )
     return Path(database_url[len("sqlite:///"):])
+
+
+def validate_configuration():
+    app_env = os.getenv("APP_ENV", "development").strip().lower()
+    if app_env == "production" and not uses_postgresql():
+        raise RuntimeError(
+            "Production requires a persistent PostgreSQL DATABASE_URL. "
+            "Configure the Supabase connection string in Streamlit secrets."
+        )
 
 
 @contextmanager
 def get_connection():
-    path = _database_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(str(path), timeout=30)
-    connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA foreign_keys = ON")
+    postgres = uses_postgresql()
+    if postgres:
+        database_url = os.getenv("DATABASE_URL", "").strip()
+        try:
+            connection = psycopg.connect(
+                database_url,
+                row_factory=dict_row,
+                prepare_threshold=None,
+                sslmode="require",
+            )
+        except psycopg.Error as error:
+            raise RuntimeError(
+                "Could not connect to PostgreSQL. Verify DATABASE_URL and that "
+                "the Supabase project is active."
+            ) from error
+    else:
+        path = _database_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(str(path), timeout=30)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+    connection = _ConnectionAdapter(connection, postgres)
     try:
         yield connection
         connection.commit()
@@ -36,15 +90,20 @@ def get_connection():
 
 
 def init_db():
+    timestamp_type = "TIMESTAMPTZ" if uses_postgresql() else "TEXT"
+    email_column = (
+        "email TEXT NOT NULL"
+        if uses_postgresql()
+        else "email TEXT NOT NULL UNIQUE COLLATE NOCASE"
+    )
     with get_connection() as connection:
-        connection.executescript(
-            """
+        schema = f"""
             CREATE TABLE IF NOT EXISTS users (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
-                email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                {email_column},
                 password_hash TEXT NOT NULL,
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                created_at {timestamp_type} NOT NULL DEFAULT CURRENT_TIMESTAMP
             );
             CREATE TABLE IF NOT EXISTS resumes (
                 id TEXT PRIMARY KEY,
@@ -53,7 +112,7 @@ def init_db():
                 file_path TEXT NOT NULL,
                 extracted_text TEXT NOT NULL,
                 parsed_data TEXT NOT NULL,
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                created_at {timestamp_type} NOT NULL DEFAULT CURRENT_TIMESTAMP
             );
             CREATE TABLE IF NOT EXISTS interviews (
                 id TEXT PRIMARY KEY,
@@ -65,8 +124,8 @@ def init_db():
                 status TEXT NOT NULL DEFAULT 'Created',
                 overall_score REAL,
                 provider_agent_id TEXT,
-                started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                completed_at TEXT
+                started_at {timestamp_type} NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                completed_at {timestamp_type}
             );
             CREATE TABLE IF NOT EXISTS questions (
                 id TEXT PRIMARY KEY,
@@ -75,7 +134,7 @@ def init_db():
                 topic TEXT NOT NULL,
                 difficulty TEXT NOT NULL,
                 question_number INTEGER NOT NULL,
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                created_at {timestamp_type} NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 UNIQUE(interview_id, question_number)
             );
             CREATE TABLE IF NOT EXISTS responses (
@@ -87,7 +146,7 @@ def init_db():
                 feedback TEXT NOT NULL,
                 ideal_answer TEXT NOT NULL,
                 evaluation_data TEXT NOT NULL,
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                created_at {timestamp_type} NOT NULL DEFAULT CURRENT_TIMESTAMP
             );
             CREATE TABLE IF NOT EXISTS reports (
                 id TEXT PRIMARY KEY,
@@ -97,27 +156,56 @@ def init_db():
                 weaknesses TEXT NOT NULL,
                 recommendations TEXT NOT NULL,
                 report_data TEXT NOT NULL,
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                created_at {timestamp_type} NOT NULL DEFAULT CURRENT_TIMESTAMP
             );
             CREATE INDEX IF NOT EXISTS idx_resumes_user ON resumes(user_id);
             CREATE INDEX IF NOT EXISTS idx_interviews_user ON interviews(user_id);
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_lower
+                ON users (LOWER(email));
             """
-        )
-        interview_columns = {
-            row["name"]
-            for row in connection.execute("PRAGMA table_info(interviews)").fetchall()
-        }
-        if "provider_agent_id" not in interview_columns:
-            connection.execute("ALTER TABLE interviews ADD COLUMN provider_agent_id TEXT")
+        if uses_postgresql():
+            for statement in schema.split(";"):
+                if statement.strip():
+                    connection.execute(statement)
+            connection.execute(
+                "ALTER TABLE interviews "
+                "ADD COLUMN IF NOT EXISTS provider_agent_id TEXT"
+            )
+        else:
+            connection.executescript(schema)
+            interview_columns = {
+                row["name"]
+                for row in connection.execute(
+                    "PRAGMA table_info(interviews)"
+                ).fetchall()
+            }
+            if "provider_agent_id" not in interview_columns:
+                connection.execute(
+                    "ALTER TABLE interviews ADD COLUMN provider_agent_id TEXT"
+                )
 
 
 def create_user(name, email, password_hash):
     user_id = str(uuid.uuid4())
-    with get_connection() as connection:
-        connection.execute(
-            "INSERT INTO users (id, name, email, password_hash) VALUES (?, ?, ?, ?)",
-            (user_id, name.strip(), email.strip().lower(), password_hash),
-        )
+    try:
+        with get_connection() as connection:
+            connection.execute(
+                "INSERT INTO users (id, name, email, password_hash) "
+                "VALUES (?, ?, ?, ?)",
+                (user_id, name.strip(), email.strip().lower(), password_hash),
+            )
+    except sqlite3.IntegrityError as error:
+        if "idx_users_email_lower" in str(error) or "users.email" in str(error).lower():
+            raise DuplicateUserEmailError(
+                "An account with this email already exists."
+            ) from error
+        raise
+    except psycopg.IntegrityError as error:
+        if getattr(error.diag, "constraint_name", None) == "idx_users_email_lower":
+            raise DuplicateUserEmailError(
+                "An account with this email already exists."
+            ) from error
+        raise
     return get_user_by_email(email)
 
 
@@ -248,7 +336,7 @@ def add_response(question_id, interview_id, answer_text, evaluation_data):
     response_id = str(uuid.uuid4())
     try:
         with get_connection() as connection:
-            connection.execute(
+            cursor = connection.execute(
                 """INSERT INTO responses
                    (id, question_id, interview_id, answer_text, score, feedback,
                     ideal_answer, evaluation_data)
@@ -267,12 +355,16 @@ def add_response(question_id, interview_id, answer_text, evaluation_data):
                     interview_id,
                 ),
             )
-            if connection.execute(
-                "SELECT changes()"
-            ).fetchone()[0] != 1:
+            if cursor.rowcount != 1:
                 raise ValueError("This question is unavailable for this interview.")
-    except sqlite3.IntegrityError as error:
-        if "responses.question_id" not in str(error):
+    except (sqlite3.IntegrityError, psycopg.IntegrityError) as error:
+        is_duplicate_response = (
+            "responses.question_id" in str(error)
+            if isinstance(error, sqlite3.IntegrityError)
+            else getattr(error.diag, "constraint_name", None)
+            == "responses_question_id_key"
+        )
+        if not is_duplicate_response:
             raise
         raise DuplicateResponseError("Your answer was already saved.") from error
     return response_id

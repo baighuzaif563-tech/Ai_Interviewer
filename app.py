@@ -14,7 +14,14 @@ from app_theme import (
     render_page_heading,
 )
 from landing_page import render_landing_page
-from services import auth_service, interview_service, report_service, resume_service, video_service
+from services import (
+    auth_service,
+    interview_service,
+    report_service,
+    resume_service,
+    resume_storage,
+    video_service,
+)
 from services.llm_service import LLMServiceError, evaluate_answer, generate_question
 
 
@@ -61,12 +68,13 @@ def navigate_to(page):
 def load_configuration():
     load_dotenv()
     try:
-        secrets = st.secrets
+        secrets = st.secrets.to_dict()
     except StreamlitSecretNotFoundError:
         secrets = {}
     for key in (
-        "DATABASE_URL", "GROQ_API_KEY", "GROQ_MODEL",
-        "BEYOND_PRESENCE_API_KEY", "SECRET_KEY",
+        "APP_ENV", "DATABASE_URL", "GROQ_API_KEY", "GROQ_MODEL",
+        "BEYOND_PRESENCE_API_KEY", "SECRET_KEY", "SUPABASE_URL",
+        "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_STORAGE_BUCKET",
     ):
         if key not in os.environ and key in secrets:
             os.environ[key] = str(secrets[key])
@@ -359,9 +367,13 @@ def show_resumes(user):
             parsed = json.loads(resume["parsed_data"])
             st.json(parsed)
             if st.button("Delete resume", key=f"delete_resume_{resume['id']}"):
-                resume_service.remove_resume(user["id"], resume["id"])
-                st.success("Resume and associated interview records deleted.")
-                st.rerun()
+                try:
+                    resume_service.remove_resume(user["id"], resume["id"])
+                except (ValueError, RuntimeError) as error:
+                    st.error(str(error))
+                else:
+                    st.success("Resume and associated interview records deleted.")
+                    st.rerun()
     if resumes and st.button("Start an interview", key="resume_start_interview", type="primary"):
         navigate_to("Start Interview")
 
@@ -688,6 +700,8 @@ def main():
     st.set_page_config(page_title="AI Interviewer", page_icon="🎙️", layout="wide")
     load_configuration()
     try:
+        database.validate_configuration()
+        resume_storage.validate_configuration()
         database.init_db()
     except RuntimeError as error:
         st.error(str(error))

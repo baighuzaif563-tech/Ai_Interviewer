@@ -2,6 +2,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import database
 from services import auth_service
@@ -31,6 +32,11 @@ class DatabaseAuthTests(unittest.TestCase):
             user["id"],
         )
         self.assertIsNone(auth_service.login_user("test@example.com", "incorrect"))
+
+    def test_duplicate_email_is_rejected_case_insensitively(self):
+        auth_service.register_user("Candidate", "test@example.com", "password123")
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            auth_service.register_user("Other", "TEST@example.com", "password123")
 
     def test_user_cannot_create_interview_with_another_users_resume(self):
         first = auth_service.register_user("First", "first@example.com", "password123")
@@ -96,6 +102,58 @@ class DatabaseAuthTests(unittest.TestCase):
 
         question = database.get_interview_bundle(user["id"], interview_id)["questions"][0]
         self.assertEqual(question["answer_text"], "First answer")
+
+    def test_production_database_schema_uses_postgresql(self):
+        class FakeCursor:
+            rowcount = 1
+
+            def fetchall(self):
+                return []
+
+        class FakeConnection:
+            def __init__(self):
+                self.statements = []
+                self.parameters = []
+
+            def execute(self, query, parameters=()):
+                self.statements.append(query)
+                self.parameters.append(parameters)
+                return FakeCursor()
+
+            def commit(self):
+                pass
+
+            def rollback(self):
+                pass
+
+            def close(self):
+                pass
+
+        connection = FakeConnection()
+        with (
+            patch.dict(
+                "os.environ",
+                {
+                    "APP_ENV": "production",
+                    "DATABASE_URL": "postgresql://user:password@db.example.com/app",
+                },
+            ),
+            patch("database.psycopg.connect", return_value=connection),
+        ):
+            database.validate_configuration()
+            database.init_db()
+
+        schema = "\n".join(connection.statements)
+        self.assertIn("email TEXT NOT NULL", schema)
+        self.assertIn("ON users (LOWER(email))", schema)
+        self.assertIn("ADD COLUMN IF NOT EXISTS provider_agent_id", schema)
+        self.assertIn("created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP", schema)
+        self.assertNotIn("COLLATE NOCASE", schema)
+        database._ConnectionAdapter(connection, True).execute(
+            "SELECT ?", ("parameter",)
+        )
+        self.assertEqual(connection.statements[-1], "SELECT %s")
+        self.assertEqual(connection.parameters[-1], ("parameter",))
 
 
 if __name__ == "__main__":

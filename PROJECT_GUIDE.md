@@ -11,7 +11,7 @@ AI Interviewer is a practice tool for technical job interviews. You can create a
 ### Main app and data
 
 - **`app.py`** — The part you see and click: the live demo, login, resume upload, interview screens, history, and profile.
-- **`database.py`** — Keeps track of accounts, resumes, interviews, answers, and reports in the database.
+- **`database.py`** — Keeps track of accounts, resumes, interviews, answers, and reports in local SQLite or hosted PostgreSQL.
 
 ### `services` folder
 
@@ -20,6 +20,7 @@ These files handle work behind the screens:
 - **`services/__init__.py`** — Marks `services` as a group of related Python files. It does not contain app features.
 - **`services/auth_service.py`** — Creates accounts, checks logins, and safely stores password checks instead of plain-text passwords.
 - **`services/resume_service.py`** — Checks uploaded PDFs, reads their text, sends it for analysis, and handles resume deletion.
+- **`services/resume_storage.py`** — Saves resume PDFs locally during development or in a private Supabase Storage bucket when deployed.
 - **`services/llm_service.py`** — Connects to Groq, the AI provider, to analyze resumes, create questions, evaluate answers, and summarize reports.
 - **`services/interview_service.py`** — Runs the interview: chooses questions, keeps track of previous answers, and adapts question difficulty.
 - **`services/report_service.py`** — Collects the interview evaluations and creates the final report.
@@ -48,7 +49,7 @@ These files handle work behind the screens:
 
 - **Groq AI:** The app is set up to use Groq for resume analysis, interview questions, answer feedback, and reports. The no-login text demo also uses Groq with a fictional sample resume. Answers are sent only after the visitor agrees and are kept in temporary app-session memory, not saved as interview records.
 - **Beyond Presence video:** The app creates and displays a Beyond Presence interviewer and retrieves the transcript after the call ends. The first question comes from Groq; Beyond Presence's managed AI asks follow-up questions; Groq evaluates the transcript and prepares the report. The app does not send its Groq API key to Beyond Presence.
-- **Online hosting:** The project has not been deployed. The local `data/` folder is suitable for trying the app on your computer, but local files may not be kept by some online hosting services.
+- **Online hosting:** Production mode requires PostgreSQL and Supabase Storage so accounts, interview history, and PDF resumes survive app restarts. Configure their private connection settings in Streamlit Secrets; do not upload them to GitHub.
 
 ## Important privacy note
 

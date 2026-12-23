@@ -1,6 +1,5 @@
 import json
 from io import BytesIO
-from pathlib import Path
 import uuid
 
 from pypdf import PdfReader
@@ -8,6 +7,7 @@ from pypdf.errors import PdfReadError
 
 import database
 from services.llm_service import analyze_resume
+from services import resume_storage
 
 
 def process_resume(user_id, file_name, file_bytes):
@@ -24,28 +24,31 @@ def process_resume(user_id, file_name, file_bytes):
         raise ValueError("No readable text was found in the PDF. Upload another resume.")
     parsed = analyze_resume(text)
     resume_id = str(uuid.uuid4())
-    resume_dir = Path("data") / "resumes"
-    resume_dir.mkdir(parents=True, exist_ok=True)
-    stored_path = resume_dir / f"{resume_id}.pdf"
-    stored_path.write_bytes(file_bytes)
+    stored_path = resume_storage.store_resume(user_id, resume_id, file_bytes)
     try:
         database.add_resume(
             user_id,
             file_name,
-            str(stored_path),
+            stored_path,
             text,
             json.dumps(parsed, ensure_ascii=False),
             resume_id=resume_id,
         )
-    except Exception:
-        stored_path.unlink(missing_ok=True)
+    except Exception as error:
+        try:
+            resume_storage.delete_resume(stored_path)
+        except resume_storage.ResumeStorageError as cleanup_error:
+            raise resume_storage.ResumeStorageError(
+                "The resume record could not be saved, and its uploaded file "
+                f"could not be removed: {cleanup_error}"
+            ) from error
         raise
     return resume_id, parsed
 
 
 def remove_resume(user_id, resume_id):
-    file_path = database.delete_resume(user_id, resume_id)
-    if file_path:
-        path = Path(file_path)
-        if path.is_file():
-            path.unlink()
+    resume = database.get_resume(user_id, resume_id)
+    if not resume:
+        return
+    resume_storage.delete_resume(resume["file_path"])
+    database.delete_resume(user_id, resume_id)
